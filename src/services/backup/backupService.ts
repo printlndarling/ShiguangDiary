@@ -20,6 +20,7 @@ import {
   attachmentRepository,
   draftRepository,
   fileStorage,
+  withTransaction,
   type FileBucket,
 } from '@database'
 import { mmkvStorage } from '@storage/mmkvStorage'
@@ -72,25 +73,17 @@ const statsFrom = (p: BackupPayload): BackupStats => ({
 
 /**
  * 收集全量业务数据为 BackupPayload(纯数据)。
- * attachments 按 diary 迭代收集元数据(attachmentRepository 无全量 list,见 audit);
  * 附件二进制文件打包属 Out of Scope,本 Task 留 TODO。
  */
 async function collectPayload(): Promise<BackupPayload> {
-  const [diaries, notebooks, albums, tags, drafts] = await Promise.all([
+  const [diaries, notebooks, albums, tags, drafts, attachments] = await Promise.all([
     diaryRepository.list(),
     notebookRepository.list(),
     albumRepository.list(),
     tagRepository.list(),
     draftRepository.list(),
+    attachmentRepository.list(),
   ])
-
-  const attachments = []
-  for (const d of diaries) {
-    const items = await attachmentRepository.findByDiaryId(d.id)
-    for (const a of items) {
-      attachments.push(a)
-    }
-  }
 
   const config = await readConfigSnapshot()
   return buildBackupPayload({
@@ -260,12 +253,7 @@ export const backupService = {
   },
 
   /**
-   * 恢复备份:读取 backups bucket 内指定备份文件,校验后逐表 best-effort 恢复。
-   *
-   * 本 Task 实现数据级恢复骨架:逐表 upsert/insert,失败项记日志不抛(满足"不破坏原始数据")。
-   * 完整事务性回滚(closeDatabase → 原子替换 SQLite → 重开)属 Out of Scope,留后续 task
-   * (Task15 Risks:"恢复覆盖错误数据";当前阶段校验在前 + best-effort,避免半恢复一致性问题,
-   * 但不保证强原子性)。
+   * 恢复备份:读取 backups bucket 内指定备份文件,校验后在单一事务中原子 upsert 恢复。
    *
    * 返回恢复统计;调用方(页面/hook)在成功后应刷新应用内存缓存(如 diaryStore.reload()),
    * 否则各派生视图会显示恢复前的旧数据。
@@ -287,49 +275,142 @@ export const backupService = {
   },
 
   /**
-   * 恢复备份:将 payload 写回各 Repository(best-effort)。
+   * 恢复备份:在单一事务中对各表执行幂等 upsert（修复新增/已删记录被静默丢弃的问题）。
    *
    * 不负责读取/校验文件(由 restoreBackup 上一层完成),也不刷新应用内存缓存
    * (调用方负责,避免 service 层依赖具体 store)。
    */
   async restoreFromPayload(payload: BackupPayload): Promise<BackupStats> {
     try {
-      for (const n of payload.notebooks) {
-        try {
-          await notebookRepository.update(n.id, n)
-        } catch {
-          await notebookRepository
-            .create(n)
-            .catch(e => log.warn('restore notebook upsert failed', n.id, e))
+      await withTransaction(async tx => {
+        for (const n of payload.notebooks) {
+          await tx.executeSql(
+            `INSERT INTO notebook (id, name, description, cover, color, sortOrder, diaryCount, createdAt, updatedAt, deletedAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               description = excluded.description,
+               cover = excluded.cover,
+               color = excluded.color,
+               sortOrder = excluded.sortOrder,
+               diaryCount = excluded.diaryCount,
+               createdAt = excluded.createdAt,
+               updatedAt = excluded.updatedAt,
+               deletedAt = excluded.deletedAt`,
+            [
+              n.id,
+              n.name,
+              n.description,
+              n.cover,
+              n.color,
+              n.sortOrder,
+              n.diaryCount,
+              n.createdAt,
+              n.updatedAt,
+              n.deletedAt,
+            ],
+          )
         }
-      }
-      for (const d of payload.diaries) {
-        try {
-          await diaryRepository.update(d.id, d)
-        } catch (e) {
-          log.warn('restore diary update failed, skip', d.id, e)
+        for (const d of payload.diaries) {
+          await tx.executeSql(
+            `INSERT INTO diary (id, notebookId, title, content, cover, weather, location, mood, isPinned, isEncrypted, isDraft, createdAt, updatedAt, deletedAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               notebookId = excluded.notebookId,
+               title = excluded.title,
+               content = excluded.content,
+               cover = excluded.cover,
+               weather = excluded.weather,
+               location = excluded.location,
+               mood = excluded.mood,
+               isPinned = excluded.isPinned,
+               isEncrypted = excluded.isEncrypted,
+               isDraft = excluded.isDraft,
+               createdAt = excluded.createdAt,
+               updatedAt = excluded.updatedAt,
+               deletedAt = excluded.deletedAt`,
+            [
+              d.id,
+              d.notebookId,
+              d.title,
+              d.content,
+              d.cover,
+              d.weather,
+              d.location,
+              d.mood,
+              d.isPinned,
+              d.isEncrypted,
+              d.isDraft,
+              d.createdAt,
+              d.updatedAt,
+              d.deletedAt,
+            ],
+          )
         }
-      }
-      for (const a of payload.attachments) {
-        await attachmentRepository
-          .create(a)
-          .catch(e => log.warn('restore attachment failed', a.id, e))
-      }
-      for (const al of payload.albums) {
-        await albumRepository.create(al).catch(e => log.warn('restore album failed', al.id, e))
-      }
-      for (const t of payload.tags) {
-        try {
-          await tagRepository.update(t.id, t)
-        } catch {
-          await tagRepository.create(t).catch(e => log.warn('restore tag upsert failed', t.id, e))
+        for (const a of payload.attachments) {
+          await tx.executeSql(
+            `INSERT INTO attachment (id, diaryId, type, url, thumbnail, size, createdAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               diaryId = excluded.diaryId,
+               type = excluded.type,
+               url = excluded.url,
+               thumbnail = excluded.thumbnail,
+               size = excluded.size,
+               createdAt = excluded.createdAt`,
+            [a.id, a.diaryId, a.type, a.url, a.thumbnail, a.size, a.createdAt],
+          )
         }
-      }
-      for (const dr of payload.drafts) {
-        await draftRepository.upsert(dr).catch(e => log.warn('restore draft failed', dr.id, e))
-      }
+        for (const al of payload.albums) {
+          await tx.executeSql(
+            `INSERT INTO album (id, name, description, cover, diaryIds, createdAt, updatedAt, deletedAt)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               description = excluded.description,
+               cover = excluded.cover,
+               diaryIds = excluded.diaryIds,
+               createdAt = excluded.createdAt,
+               updatedAt = excluded.updatedAt,
+               deletedAt = excluded.deletedAt`,
+            [
+              al.id,
+              al.name,
+              al.description,
+              al.cover,
+              al.diaryIds,
+              al.createdAt,
+              al.updatedAt,
+              al.deletedAt,
+            ],
+          )
+        }
+        for (const t of payload.tags) {
+          await tx.executeSql(
+            `INSERT INTO tag (id, name, color, diaryCount, createdAt)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               color = excluded.color,
+               diaryCount = excluded.diaryCount,
+               createdAt = excluded.createdAt`,
+            [t.id, t.name, t.color, t.diaryCount, t.createdAt],
+          )
+        }
+        for (const dr of payload.drafts) {
+          await tx.executeSql(
+            `INSERT INTO draft (id, content, title, updatedAt)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               content = excluded.content,
+               title = excluded.title,
+               updatedAt = excluded.updatedAt`,
+            [dr.id, dr.content, dr.title, dr.updatedAt],
+          )
+        }
+      })
 
-      log.info('restore applied (best-effort)', statsFrom(payload))
+      log.info('restore applied transactionally', statsFrom(payload))
       return statsFrom(payload)
     } catch (error) {
       log.error('restoreFromPayload failed', error)

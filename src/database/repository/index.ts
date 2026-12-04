@@ -46,6 +46,7 @@ async function wrap<T>(
 export const diaryRepository = {
   list: () => wrap('QUERY_FAILED', () => diaryDao.findAll()),
   findById: (id: string) => wrap('QUERY_FAILED', () => diaryDao.findById(id)),
+  upsert: (diary: DiaryModel) => wrap('INSERT_FAILED', () => diaryDao.upsert(diary)),
   update: (id: string, data: Partial<DiaryModel>) =>
     wrap('UPDATE_FAILED', () => diaryDao.update(id, data)),
   remove: (id: string) => wrap('DELETE_FAILED', () => diaryDao.delete(id)),
@@ -96,6 +97,7 @@ export const notebookRepository = {
   list: () => wrap('QUERY_FAILED', () => notebookDao.findAll()),
   findById: (id: string) => wrap('QUERY_FAILED', () => notebookDao.findById(id)),
   create: (notebook: NotebookModel) => wrap('INSERT_FAILED', () => notebookDao.insert(notebook)),
+  upsert: (notebook: NotebookModel) => wrap('INSERT_FAILED', () => notebookDao.upsert(notebook)),
   update: (id: string, data: Partial<NotebookModel>) =>
     wrap('UPDATE_FAILED', () => notebookDao.update(id, data)),
   remove: (id: string) => wrap('DELETE_FAILED', () => notebookDao.delete(id)),
@@ -107,6 +109,7 @@ export const notebookRepository = {
 export const albumRepository = {
   list: () => wrap('QUERY_FAILED', () => albumDao.findAll()),
   create: (album: AlbumModel) => wrap('INSERT_FAILED', () => albumDao.insert(album)),
+  upsert: (album: AlbumModel) => wrap('INSERT_FAILED', () => albumDao.upsert(album)),
 }
 
 /**
@@ -117,6 +120,7 @@ export const tagRepository = {
   findById: (id: string) => wrap('QUERY_FAILED', () => tagDao.findById(id)),
   findByName: (name: string) => wrap('QUERY_FAILED', () => tagDao.findByName(name)),
   create: (tag: TagModel) => wrap('INSERT_FAILED', () => tagDao.insert(tag)),
+  upsert: (tag: TagModel) => wrap('INSERT_FAILED', () => tagDao.upsert(tag)),
   update: (id: string, data: Partial<TagModel>) =>
     wrap('UPDATE_FAILED', () => tagDao.update(id, data)),
   remove: (id: string) => wrap('DELETE_FAILED', () => tagDao.delete(id)),
@@ -126,10 +130,13 @@ export const tagRepository = {
  * 附件仓储
  */
 export const attachmentRepository = {
+  list: () => wrap('QUERY_FAILED', () => attachmentDao.findAll()),
   findByDiaryId: (diaryId: string) =>
     wrap('QUERY_FAILED', () => attachmentDao.findByDiaryId(diaryId)),
   create: (attachment: AttachmentModel) =>
     wrap('INSERT_FAILED', () => attachmentDao.insert(attachment)),
+  upsert: (attachment: AttachmentModel) =>
+    wrap('INSERT_FAILED', () => attachmentDao.upsert(attachment)),
   remove: (id: string) => wrap('DELETE_FAILED', () => attachmentDao.delete(id)),
   removeByDiaryId: (diaryId: string) =>
     wrap('DELETE_FAILED', () => attachmentDao.deleteByDiaryId(diaryId)),
