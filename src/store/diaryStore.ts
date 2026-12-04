@@ -60,12 +60,24 @@ const toNotebookDomain = (m: NotebookModel): Notebook => ({
   deletedAt: m.deletedAt,
 })
 
+const parseDiaryIds = (raw: string | null | undefined): string[] => {
+  if (!raw) {
+    return []
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
+
 const toAlbumDomain = (m: AlbumModel): Album => ({
   id: m.id,
   name: m.name,
   description: m.description,
   cover: m.cover,
-  diaryIds: m.diaryIds ? JSON.parse(m.diaryIds) : [],
+  diaryIds: parseDiaryIds(m.diaryIds),
   createdAt: m.createdAt,
   updatedAt: m.updatedAt,
   deletedAt: m.deletedAt,
