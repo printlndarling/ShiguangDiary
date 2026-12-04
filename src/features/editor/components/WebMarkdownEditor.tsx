@@ -53,6 +53,14 @@ const escapeForHtml = (value: string) =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;')
 
+const serializeForInlineScript = (value: unknown) =>
+  JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
+
 const createEditorHtml = (initialMarkdown: string, placeholder: string) => `<!doctype html>
 <html>
 <head>
@@ -152,7 +160,7 @@ const createEditorHtml = (initialMarkdown: string, placeholder: string) => `<!do
   <script>
     (function () {
       var editor = document.getElementById('editor');
-      var initialMarkdown = ${JSON.stringify(initialMarkdown)};
+      var initialMarkdown = ${serializeForInlineScript(initialMarkdown)};
       var isApplyingExternalValue = false;
       var lastMarkdown = '';
 
@@ -169,9 +177,23 @@ const createEditorHtml = (initialMarkdown: string, placeholder: string) => `<!do
         return escapeHtml(value).replace(/\\x60/g, '&#96;');
       }
 
+      function isSafeLinkUrl(url) {
+        return /^(https?:|mailto:)/i.test(String(url || '').trim());
+      }
+
+      function isSafeImageUrl(url) {
+        return /^(https?:|file:|content:|data:image\\/)/i.test(String(url || '').trim());
+      }
+
       function inlineMarkdownToHtml(value) {
         var html = escapeHtml(value);
-        html = html.replace(/\\[([^\\]]+)\\]\\(([^)]+)\\)/g, '<a href="$2">$1</a>');
+        html = html.replace(/\\[([^\\]]+)\\]\\(([^)]+)\\)/g, function (_m, label, rawHref) {
+          var href = String(rawHref || '').trim();
+          if (!isSafeLinkUrl(href)) {
+            return label;
+          }
+          return '<a href="' + escapeAttribute(href) + '">' + label + '</a>';
+        });
         html = html.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
         html = html.replace(/~~([^~]+)~~/g, '<s>$1</s>');
         html = html.replace(/\\+\\+([^+]+)\\+\\+/g, '<u>$1</u>');
@@ -183,7 +205,10 @@ const createEditorHtml = (initialMarkdown: string, placeholder: string) => `<!do
         var trimmed = line.trim();
         var imageMatch = /^!\\[([^\\]]*)\\]\\((.+)\\)$/.exec(trimmed);
         if (imageMatch) {
-          var uri = imageMatch[2];
+          var uri = String(imageMatch[2] || '').trim();
+          if (!isSafeImageUrl(uri)) {
+            return '<p>' + escapeHtml(trimmed) + '</p>';
+          }
           return '<figure data-editor-image="true" contenteditable="false"><img src="' + escapeAttribute(uri) + '" alt="' + escapeAttribute(imageMatch[1] || '图片') + '" /></figure>';
         }
         if (/^---+$/.test(trimmed)) {
@@ -192,20 +217,43 @@ const createEditorHtml = (initialMarkdown: string, placeholder: string) => `<!do
         if (/^>\\s?/.test(line)) {
           return '<blockquote><p>' + inlineMarkdownToHtml(line.replace(/^>\\s?/, '')) + '</p></blockquote>';
         }
-        var ordered = /^\\d+\\.\\s+(.*)$/.exec(line);
-        if (ordered) {
-          return '<ol><li>' + inlineMarkdownToHtml(ordered[1]) + '</li></ol>';
-        }
-        var unordered = /^[-*]\\s+(.*)$/.exec(line);
-        if (unordered) {
-          return '<ul><li>' + inlineMarkdownToHtml(unordered[1]) + '</li></ul>';
-        }
         return '<p>' + (line ? inlineMarkdownToHtml(line) : '<br>') + '</p>';
       }
 
       function markdownToHtml(markdown) {
         if (!markdown) return '';
-        return String(markdown).replace(/\\r\\n?/g, '\\n').split('\\n').map(lineToHtml).join('');
+        var lines = String(markdown).replace(/\\r\\n?/g, '\\n').split('\\n');
+        var out = [];
+        var i = 0;
+        while (i < lines.length) {
+          var ordered = /^\\d+\\.\\s+(.*)$/.exec(lines[i]);
+          if (ordered) {
+            var items = [];
+            while (i < lines.length) {
+              var m = /^\\d+\\.\\s+(.*)$/.exec(lines[i]);
+              if (!m) break;
+              items.push('<li>' + inlineMarkdownToHtml(m[1]) + '</li>');
+              i++;
+            }
+            out.push('<ol>' + items.join('') + '</ol>');
+            continue;
+          }
+          var unordered = /^[-*]\\s+(.*)$/.exec(lines[i]);
+          if (unordered) {
+            var uitems = [];
+            while (i < lines.length) {
+              var um = /^[-*]\\s+(.*)$/.exec(lines[i]);
+              if (!um) break;
+              uitems.push('<li>' + inlineMarkdownToHtml(um[1]) + '</li>');
+              i++;
+            }
+            out.push('<ul>' + uitems.join('') + '</ul>');
+            continue;
+          }
+          out.push(lineToHtml(lines[i]));
+          i++;
+        }
+        return out.join('');
       }
 
       function textFromNode(node) {
@@ -333,10 +381,12 @@ const createEditorHtml = (initialMarkdown: string, placeholder: string) => `<!do
           insertHtmlAtCursor('<hr><p><br></p>');
         },
         insertImages: function (uris) {
-          var html = (uris || []).map(function (uri) {
+          var html = (uris || []).filter(isSafeImageUrl).map(function (uri) {
             return '<figure data-editor-image="true" contenteditable="false"><img src="' + escapeAttribute(uri) + '" alt="图片" /></figure><p><br></p>';
           }).join('');
-          insertHtmlAtCursor(html);
+          if (html) {
+            insertHtmlAtCursor(html);
+          }
         },
         applyFormat: function (command) {
           focusEditor();
@@ -432,7 +482,6 @@ export const WebMarkdownEditor = forwardRef<WebMarkdownEditorHandle, WebMarkdown
         if (message.type === 'ready') {
           readyRef.current = true
           lastMarkdownFromWebRef.current = message.markdown
-          pendingMarkdownRef.current = pendingMarkdownRef.current || message.markdown
           onChangePlainText?.(message.text)
           if (pendingMarkdownRef.current !== message.markdown) {
             setMarkdownInWeb(pendingMarkdownRef.current)
@@ -462,16 +511,16 @@ export const WebMarkdownEditor = forwardRef<WebMarkdownEditorHandle, WebMarkdown
         <TypedWebView
           ref={webViewRef}
           source={{ html }}
-          originWhitelist={['*']}
+          originWhitelist={['about:*', 'file://*']}
           javaScriptEnabled
-          domStorageEnabled
+          domStorageEnabled={false}
           hideKeyboardAccessoryView
           keyboardDisplayRequiresUserAction={false}
           scrollEnabled
           nestedScrollEnabled
           allowFileAccess
-          allowUniversalAccessFromFileURLs
-          mixedContentMode="always"
+          allowUniversalAccessFromFileURLs={false}
+          mixedContentMode="never"
           onMessage={handleMessage}
           style={styles.webView}
           containerStyle={styles.webViewContainer}
@@ -498,7 +547,3 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
   },
 })
-
-
-
-
