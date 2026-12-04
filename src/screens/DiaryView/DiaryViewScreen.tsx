@@ -5,7 +5,7 @@
  */
 
 import React, { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Pressable, ScrollView, Text, View } from 'react-native'
+import { Image, Linking, Pressable, ScrollView, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { ActionSheet } from '@/components/ActionSheet'
@@ -58,7 +58,13 @@ type InlineRule = {
   style: object
 }
 
+const MARKDOWN_IMAGE_LINE = /^!\[([^\]]*)\]\((.+)\)$/
+
+const isSafeExternalLink = (url: string) => /^(https?:|mailto:)/i.test(url.trim())
+const isSafeImageUri = (uri: string) => /^(https?:|file:|content:|data:image\/)/i.test(uri.trim())
+
 const isMarkdownBlockStart = (line: string) =>
+  MARKDOWN_IMAGE_LINE.test(line.trim()) ||
   /^#{1,6}\s+/.test(line) ||
   /^>\s?/.test(line) ||
   /^\d+\.\s+/.test(line) ||
@@ -101,8 +107,22 @@ const renderInlineMarkdown = (text: string, keyPrefix: string): ReactNode[] => {
     }
 
     const displayText = bestMatch[1]
+    const linkTarget = bestRule.style === styles.markdownLink ? bestMatch[2]?.trim() : undefined
+    const canOpenLink = linkTarget ? isSafeExternalLink(linkTarget) : false
     nodes.push(
-      <Text key={`${keyPrefix}-inline-${nodeIndex++}`} style={bestRule.style}>
+      <Text
+        key={`${keyPrefix}-inline-${nodeIndex++}`}
+        style={bestRule.style}
+        onPress={
+          canOpenLink && linkTarget
+            ? () => {
+                Linking.openURL(linkTarget).catch(() => {
+                  toast.error('无法打开链接')
+                })
+              }
+            : undefined
+        }
+      >
         {renderInlineMarkdown(displayText, `${keyPrefix}-${nodeIndex}`)}
       </Text>,
     )
@@ -123,6 +143,24 @@ const renderMarkdownBlocks = (markdown: string) => {
     const key = `md-${index}`
 
     if (!trimmed) {
+      index += 1
+      continue
+    }
+
+    const imageMatch = MARKDOWN_IMAGE_LINE.exec(trimmed)
+    if (imageMatch) {
+      const uri = imageMatch[2].trim()
+      if (isSafeImageUri(uri)) {
+        blocks.push(
+          <Image
+            key={key}
+            source={{ uri }}
+            accessibilityLabel={imageMatch[1] || '日记图片'}
+            resizeMode="cover"
+            style={styles.markdownImage}
+          />,
+        )
+      }
       index += 1
       continue
     }

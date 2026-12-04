@@ -94,6 +94,13 @@ export const styles = StyleSheet.create({
   markdownCenter: {
     textAlign: 'center',
   },
+  markdownImage: {
+    width: '100%',
+    height: 220,
+    borderRadius: radius.md,
+    backgroundColor: colors.semantic.bg.subtle,
+    marginVertical: spacing.sm,
+  },
   markdownDivider: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.semantic.divider.default,
